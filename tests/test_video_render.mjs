@@ -12,7 +12,10 @@ test('renders scheduled audio and captions to a frame-complete H.264/AAC MP4', {
   await mkdir(path.join(workspace, 'audio'));
   await writeFile(path.join(workspace, 'slides.json'), JSON.stringify({slides: [
     {slide_number: 1, layout: 'title', title: '音频与字幕测试', subtitle: 'First tone: 440 Hz'},
-    {slide_number: 2, layout: 'bullets', title: '第二个场景', bullets: ['Second tone: 880 Hz', '字幕按时间显示']},
+    {slide_number: 2, title: '第二个场景', blocks: [
+      {bars: [{label: 'Second tone', value: 880}], unit: 'Hz'},
+      {bullets: ['字幕按时间显示', '配音依次播放']},
+    ]},
   ]}));
   await writeFile(path.join(workspace, 'script.json'), JSON.stringify([
     {slide_number: 1, narration: 'First'}, {slide_number: 2, narration: 'Second'},
@@ -27,6 +30,8 @@ test('renders scheduled audio and captions to a frame-complete H.264/AAC MP4', {
   const output = path.join(workspace, 'video.mp4');
   const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', output], {encoding: 'utf8'}));
   const timeline = JSON.parse(await readFile(path.join(workspace, 'video-work/timeline.json'), 'utf8'));
+  assert.equal(timeline.theme, 'report');
+  assert.deepEqual(timeline.scenes[1].blocks.map((b) => b.layout), ['metric', 'bullets']);
   const video = probe.streams.find((stream) => stream.codec_type === 'video');
   assert.equal(video.codec_name, 'h264');
   assert.equal(video.width, 1920);

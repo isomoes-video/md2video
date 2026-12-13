@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {readFile, mkdir, writeFile, access, copyFile} from 'node:fs/promises';
+import {readFile, mkdir, writeFile, access, copyFile, realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -7,10 +7,28 @@ import {parseArgs} from 'node:util';
 import {execFileSync, spawn} from 'node:child_process';
 import {validateSlides, parseSrt, buildTimeline} from '../video/data.mjs';
 import {createComposition} from '../video/html.mjs';
+import {slidesFromMarkdown} from '../video/markdown.mjs';
+import {components} from '../video/components.mjs';
+import {themes} from '../video/themes.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const exists = async (file) => access(file, constants.F_OK).then(() => true, () => false);
 const json = async (file) => JSON.parse(await readFile(file, 'utf8'));
+
+async function stageImage(block, key, number, workspace, imageDir) {
+  const source = path.resolve(workspace, block.image.trim());
+  if (!await exists(source)) throw new Error(`Missing image for slide ${number}: ${block.image}`);
+  const relative = path.relative(workspace, await realpath(source));
+  if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`Slide ${number} image must stay inside the workspace: ${block.image}`);
+  }
+  await mkdir(imageDir, {recursive: true});
+  const extension = path.extname(source);
+  const stem = path.basename(source, extension).replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
+  const staged = `slide-${String(number).padStart(2, '0')}${key}-${stem}${extension.toLowerCase()}`;
+  await copyFile(source, path.join(imageDir, staged));
+  block.image = `assets/images/${staged}`;
+}
 
 async function main() {
   const {values} = parseArgs({options: {
@@ -19,17 +37,37 @@ async function main() {
     fps: {type: 'string', default: '30'}, 'slide-gap': {type: 'string', default: '0.25'},
     subtitles: {type: 'string', default: 'burn'}, concurrency: {type: 'string', default: '2'},
     'browser-executable': {type: 'string'}, help: {type: 'boolean'},
+    theme: {type: 'string'}, catalog: {type: 'boolean'},
   }});
   if (values.help) {
-    console.log('Usage: node scripts/render_video.mjs --workspace output/<slug> [--preview | --prepare-only] [--silent] [--overwrite]\nOptions: --fps 30 --slide-gap 0.25 --subtitles burn|none --concurrency 2 --browser-executable /path/to/chrome\n--silent uses durationSeconds (default 6) instead of audio, for demos only. Preview allows missing audio.');
+    console.log(`Usage: node scripts/render_video.mjs --workspace output/<slug> [--preview | --prepare-only] [--silent] [--overwrite]
+Options: --theme auto|NAME --fps 30 --slide-gap 0.25 --subtitles burn|none --concurrency 2 --browser-executable /path/to/chrome
+--catalog lists themes and components. Reads slides.json or, if absent, slides.md.
+--silent uses durationSeconds (default 6) instead of audio, for demos only. Preview allows missing audio.`);
+    return;
+  }
+  if (values.catalog) {
+    console.log('Themes (theme: "auto" selects once from headings and content):');
+    for (const [name, theme] of Object.entries(themes)) console.log(`  ${name}: ${theme.guide}`);
+    console.log('Scene: slide_number, title, optional subtitle, revealSeconds. Omit layout to infer or pin by name:');
+    for (const [name, component] of Object.entries(components)) console.log(`  ${name}: ${component.guide}`);
+    console.log('  split: blocks: [left, right] (two content components, no titles or nested splits)');
     return;
   }
   if (!values.workspace) throw new Error('--workspace is required');
   if (!['burn', 'none'].includes(values.subtitles)) throw new Error('--subtitles must be burn or none');
   const concurrency = Number(values.concurrency);
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('--concurrency must be a positive integer');
-  const workspace = path.resolve(values.workspace);
-  const data = validateSlides(await json(path.join(workspace, 'slides.json')), await json(path.join(workspace, 'script.json')));
+  const workspace = await realpath(values.workspace);
+  const source = path.join(workspace, 'slides.json');
+  const markdown = path.join(workspace, 'slides.md');
+  let input;
+  if (await exists(source)) input = await json(source);
+  else if (await exists(markdown)) input = slidesFromMarkdown(await readFile(markdown, 'utf8'));
+  else throw new Error('Workspace needs slides.json or slides.md');
+  if (values.theme !== undefined) input.theme = values.theme;
+  const data = validateSlides(input, await json(path.join(workspace, 'script.json')));
+  console.log(`Theme: ${data.theme} · ${data.slides.map((s) => s.blocks?.map((b) => b.layout).join('+') ?? s.layout).join(' → ')}`);
   const fps = Number(values.fps);
   const output = path.join(workspace, 'video.mp4');
   if (!values.preview && !values['prepare-only'] && !values.overwrite && await exists(output)) {
@@ -74,21 +112,13 @@ async function main() {
   const imageDir = path.join(workDir, 'assets/images');
   // Copy referenced images into the bundle and rewrite scene paths relative to video-work.
   for (const scene of scenes) {
-    if (scene.layout !== 'image') continue;
-    const source = path.resolve(workspace, scene.image);
-    const relative = path.relative(workspace, source);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) {
-      throw new Error(`Slide ${scene.slide_number} image must stay inside the workspace: ${scene.image}`);
+    for (const [i, block] of (scene.blocks ?? [scene]).entries()) {
+      if (block.layout === 'image') {
+        await stageImage(block, scene.blocks ? `-${i + 1}` : '', scene.slide_number, workspace, imageDir);
+      }
     }
-    if (!await exists(source)) throw new Error(`Missing image for slide ${scene.slide_number}: ${scene.image}`);
-    await mkdir(imageDir, {recursive: true});
-    const extension = path.extname(source).toLowerCase();
-    const stem = path.basename(source, path.extname(source)).replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
-    const staged = `slide-${String(scene.slide_number).padStart(2, '0')}-${stem}${extension}`;
-    await copyFile(source, path.join(imageDir, staged));
-    scene.image = `assets/images/${staged}`;
   }
-  const inputProps = {scenes, fps, width: 1920, height: 1080, accent: data.accent ?? '#38bdf8', subtitles: values.subtitles === 'burn'};
+  const inputProps = {scenes, fps, width: 1920, height: 1080, theme: data.theme, accent: data.accent, subtitles: values.subtitles === 'burn'};
   await mkdir(workDir, {recursive: true});
   const propsPath = path.join(workDir, 'timeline.json');
   await writeFile(propsPath, JSON.stringify(inputProps, null, 2));

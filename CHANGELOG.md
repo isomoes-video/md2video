@@ -11,6 +11,7 @@ Generated presentation outputs were extracted to the
 
 ## Unreleased
 
+- Select video themes and animated components from Markdown or scene data, with reusable split layouts, steps, tables, metrics, trends and syntax highlighting. Add `--catalog`, `--theme` and the `adaptive-scenes` example.
 - Fix Bilibili browser login selection: verify complete sessions individually, skip logged-out browsers without mixing cookies, and distinguish API failures from logout. Validate Chromium host bindings/padding and use bounded Linux keyring lookups.
 - Add an `image` layout with optional intro text and caption; local PNG/JPEG/WebP/GIF files are validated and staged into `video-work/assets/images/`.
 - Replace the renderer with HyperFrames HTML/CSS and seekable GSAP animations, preserving scene JSON, TTS, and SRT inputs.

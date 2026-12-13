@@ -1,4 +1,34 @@
-// Pure data helpers shared by the renderer and tests.
+import {components} from './components.mjs';
+import {chooseTheme, themes} from './themes.mjs';
+
+const legacyLayouts = ['title', 'bullets', 'chart', 'code', 'quote', 'image'];
+const sceneFields = ['slide_number', 'title', 'subtitle', 'model', 'durationSeconds', 'revealSeconds'];
+const auto = (value) => value === undefined || value === 'auto';
+
+function resolveComponent(block, title, where, nested = false) {
+  if (!block || typeof block !== 'object' || Array.isArray(block) ||
+    (nested && (block.blocks !== undefined || sceneFields.some((key) => key in block)))) {
+    throw new Error(`${where} must be a content component without nested scenes`);
+  }
+  let {layout} = block;
+  if (auto(layout)) {
+    const matches = Object.entries(components).filter(([, c]) =>
+      c.field && block[c.field] !== undefined && (!c.when || c.when(block, title)));
+    if (new Set(matches.map(([, c]) => c.field)).size > 1) {
+      throw new Error(`${where} has multiple component fields; use blocks for two components`);
+    }
+    layout = matches[0]?.[0];
+    if (!layout && !nested && Object.keys(block).every((key) => sceneFields.includes(key) || key === 'layout')) {
+      layout = 'title';
+    }
+  }
+  if (typeof layout !== 'string' || !Object.hasOwn(components, layout) || (nested && layout === 'title')) {
+    throw new Error(`${where} needs a supported layout: ${Object.keys(components).join(', ')}`);
+  }
+  components[layout].validate?.(block, where);
+  return {...block, layout};
+}
+
 export function validateSlides(data, script) {
   if (!data || !Array.isArray(data.slides) || data.slides.length === 0) {
     throw new Error('slides.json must contain a non-empty slides array');
@@ -6,61 +36,21 @@ export function validateSlides(data, script) {
   if (!Array.isArray(script) || script.length !== data.slides.length) {
     throw new Error('script.json and slides.json must have the same slide count');
   }
-  if (data.accent !== undefined && !/^#[0-9a-f]{6}$/i.test(data.accent)) {
+  if (data.accent !== undefined && (typeof data.accent !== 'string' || !/^#[0-9a-f]{6}$/i.test(data.accent))) {
     throw new Error('accent must be a six-digit hex color');
   }
-  const layouts = ['title', 'bullets', 'chart', 'code', 'quote', 'image'];
-  const imagePattern = /\.(png|jpe?g|webp|gif)$/i;
-  data.slides.forEach((slide, index) => {
+  if (!auto(data.theme) && (typeof data.theme !== 'string' || !Object.hasOwn(themes, data.theme))) {
+    throw new Error(`Unknown theme: choose auto, ${Object.keys(themes).join(', ')}`);
+  }
+  const slides = data.slides.map((slide, index) => {
     const number = index + 1;
-    if (slide.slide_number !== number || script[index]?.slide_number !== number) {
+    if (slide?.slide_number !== number || script[index]?.slide_number !== number) {
       throw new Error(`Slides and narration must be ordered consecutively from 1 (slide ${number})`);
     }
     if (typeof script[index].narration !== 'string' || !script[index].narration.trim()) {
       throw new Error(`Missing narration for slide ${number}`);
     }
-    if (typeof slide.title !== 'string' || !slide.title.trim() || !layouts.includes(slide.layout)) {
-      throw new Error(`Slide ${number} needs a title and a supported layout: ${layouts.join(', ')}`);
-    }
-    if (slide.layout === 'bullets' && (!Array.isArray(slide.bullets) || !slide.bullets.length ||
-      slide.bullets.length > 6 || slide.bullets.some((b) => typeof b !== 'string' || !b.trim()))) {
-      throw new Error(`Slide ${number} needs 1–6 text bullets`);
-    }
-    if (slide.layout === 'chart' && (!Array.isArray(slide.bars) || !slide.bars.length ||
-      slide.bars.length > 6 || slide.bars.some((b) => !b || typeof b.label !== 'string' ||
-        !Number.isFinite(b.value) || b.value < 0))) {
-      throw new Error(`Slide ${number} needs 1–6 bars with labels and non-negative numeric values`);
-    }
-    if (slide.layout === 'code' && (typeof slide.code !== 'string' || !slide.code.trim())) {
-      throw new Error(`Slide ${number} needs code`);
-    }
-    if (slide.layout === 'quote' && (typeof slide.quote !== 'string' || !slide.quote.trim())) {
-      throw new Error(`Slide ${number} needs quote text`);
-    }
-    if (slide.layout === 'image') {
-      if (typeof slide.image !== 'string' || !slide.image.trim()) {
-        throw new Error(`Slide ${number} needs an image path`);
-      }
-      const image = slide.image.trim();
-      if (/^[\\/]|^[a-z]:[\\/]/i.test(image) || image.split(/[\\/]/).includes('..')) {
-        throw new Error(`Slide ${number} image must be a relative path inside the workspace`);
-      }
-      if (!imagePattern.test(image)) {
-        throw new Error(`Slide ${number} image must be a PNG, JPEG, WebP, or GIF file`);
-      }
-    }
-    if (slide.layout === 'image' && slide.text !== undefined &&
-      (typeof slide.text !== 'string' || !slide.text.trim() || slide.text.length > 200)) {
-      throw new Error(`Slide ${number} text must be a non-empty string of at most 200 characters`);
-    }
-    if (slide.layout === 'image' && slide.caption !== undefined &&
-      (typeof slide.caption !== 'string' || !slide.caption.trim() || slide.caption.length > 80)) {
-      throw new Error(`Slide ${number} caption must be a non-empty string of at most 80 characters`);
-    }
-    if (slide.layout === 'image' && slide.alt !== undefined &&
-      (typeof slide.alt !== 'string' || !slide.alt.trim() || slide.alt.length > 160)) {
-      throw new Error(`Slide ${number} alt must be a non-empty string of at most 160 characters`);
-    }
+    if (typeof slide.title !== 'string' || !slide.title.trim()) throw new Error(`Slide ${number} needs a title`);
     if (slide.durationSeconds !== undefined && (!Number.isFinite(slide.durationSeconds) || slide.durationSeconds <= 0)) {
       throw new Error(`Slide ${number} durationSeconds must be positive`);
     }
@@ -68,8 +58,19 @@ export function validateSlides(data, script) {
       slide.revealSeconds.some((t, i, a) => !Number.isFinite(t) || t < 0 || (i > 0 && t < a[i - 1])))) {
       throw new Error(`Slide ${number} revealSeconds must be ordered non-negative times`);
     }
+    if (slide.blocks === undefined && slide.layout !== 'split') {
+      return resolveComponent(slide, slide.title, `Slide ${number}`);
+    }
+    if ((!auto(slide.layout) && slide.layout !== 'split') || !Array.isArray(slide.blocks) ||
+      slide.blocks.length !== 2 || Object.values(components).some((c) => c.field && c.field in slide)) {
+      throw new Error(`Slide ${number} needs exactly two blocks and no other body fields for a split`);
+    }
+    const blocks = slide.blocks.map((block, i) => resolveComponent(block, slide.title, `Slide ${number} block ${i + 1}`, true));
+    return {...slide, layout: 'split', blocks};
   });
-  return data;
+  const legacy = data.theme === undefined && data.slides.every((slide) => legacyLayouts.includes(slide.layout));
+  const theme = legacy ? 'classic' : auto(data.theme) ? chooseTheme(slides) : data.theme;
+  return {...data, slides, theme, accent: data.accent ?? themes[theme].accent};
 }
 
 export function parseSrt(text) {

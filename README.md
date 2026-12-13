@@ -2,7 +2,7 @@
 
 `md2video` is a small agent-friendly workflow for turning source content into an animated, narrated video with HyperFrames. Videos render directly from HTML/CSS scenes and seekable GSAP animations, not static PDF pages.
 
-The renderer uses HyperFrames while preserving the existing scene JSON, narration, and audio workspace format. See [CHANGELOG.md](CHANGELOG.md) for the history.
+The renderer chooses a theme for the video and visual components for each scene from structured Markdown or JSON. A process can become a step diagram, a numeric table a chart, and a code sample and explanation can share a frame. Agents only need to supply content and narration. See [CHANGELOG.md](CHANGELOG.md) for the history.
 
 ## What is in this repo
 
@@ -14,7 +14,8 @@ The renderer uses HyperFrames while preserving the existing scene JSON, narratio
 - `prompts/upload-prompt.md`: publish `video.mp4` to Bilibili via `scripts/upload_bilibili.py`.
 - `scripts/tts_from_script.py`: standalone `uv run` TTS helper.
 - `scripts/render_video.mjs`: HyperFrames preview, HTML/timeline preparation, and narrated video renderer.
-- `video/`: reusable animated layouts; see [the scene schema and renderer guide](video/README.md).
+- `video/`: reusable themes and components; see [the scene schema and renderer guide](video/README.md).
+- `examples/adaptive-scenes/`: seven scenes from Markdown, including split views, a trend and highlighted code.
 - `examples/hyperframes-demo/`: a five-scene animation demo that renders without API credentials.
 - `scripts/thumbnail_from_prompt.py`: standalone `uv run` thumbnail image helper.
 - `scripts/upload_bilibili.py`: standalone `uv run` Bilibili uploader; reads login cookies straight from the local browser.
@@ -26,8 +27,13 @@ The uploader checks each browser session with Bilibili's read-only login API and
 Install dependencies with `bun install`; Node.js 22+ and FFmpeg/FFprobe must be available. HyperFrames provisions a headless browser when needed. For a quick animation demo:
 
 ```bash
+bun run video --catalog
+bun run video --workspace examples/adaptive-scenes --silent
+bun run video --workspace examples/adaptive-scenes --silent --theme paper --prepare-only
 bun run video --workspace examples/hyperframes-demo --silent
 ```
+
+For a short, already structured deck, use `slides.md` plus one `script.json` narration per heading, as in [the Markdown example](examples/adaptive-scenes/slides.md). For a long article, follow the agent workflow below. Use `"theme": "auto"` in new `slides.json` files and omit `layout` to infer it from the fields. Existing explicitly laid-out decks keep the classic theme by default.
 
 1. Start with either a source file such as `source.md` or a direct text prompt.
 2. Use `prompts/slide-prompt.md` to create a presentation workspace under `output/<presentation-slug>/`.

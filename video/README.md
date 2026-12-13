@@ -9,8 +9,13 @@ Requires Bun (for dependency installation), Node.js 22+, and FFmpeg/FFprobe on P
 ```bash
 bun install
 
-# No API credentials needed: render the included silent animation demo
+# Show the compact authoring vocabulary, then try either silent example
+bun run video --catalog
+bun run video --workspace examples/adaptive-scenes --silent
 bun run video --workspace examples/hyperframes-demo --silent
+
+# Change the Markdown example's design without editing the source or encoding
+bun run video --workspace examples/adaptive-scenes --theme blueprint --silent --prepare-only
 
 # Review a workspace in HyperFrames Studio (audio may be missing)
 bun run preview --workspace output/my-video
@@ -26,7 +31,7 @@ Use `--overwrite` to replace an existing MP4. `--silent` explicitly skips audio 
 
 ```text
 output/my-video/
-  slides.json
+  slides.json             # or slides.md
   script.json
   images/diagram.png     # local images referenced by image layouts
   audio/slide-01.mp3
@@ -44,32 +49,45 @@ output/my-video/
 ]
 ```
 
-`slides.json`:
+### Markdown shortcut
+
+If `slides.json` is absent, the renderer reads `slides.md`. Each heading starts one scene, in order, with zero, one or two body blocks. A single paragraph under the first heading becomes its subtitle. Two blocks share a frame. A new heading is required for a third block. This path is for a concise storyboard; use [the scene prompt](../prompts/slide-prompt.md) to condense a long article and write the narration. Both formats use the same `script.json`, audio and subtitle pipeline.
+
+```md
+# 一次小实验
+
+缓存策略 · 模拟数据
+
+## 实验流程
+
+1. 固定网络环境
+2. 测量首次打开耗时
+3. 再次打开并记录结果
+```
+
+[Example with seven scenes](../examples/adaptive-scenes/slides.md). The [Marked](https://github.com/markedjs/marked) lexer supplies tokens only. Inline formatting becomes plain text. Use paragraphs, flat lists, `>` quotes, fenced code with a language, standalone `![alt](images/local.png "caption")`, or GFM tables. An ordered list of 2–6 items becomes steps. Two-column tables with non-negative decimal values and a common unit in the second column become numeric visuals. Mixed units and other tables stay tabular. Use JSON for explicit layouts, timing, model credits, or identifiers that look numeric. Images are relative to the workspace.
+
+### JSON scene data
+
+`slides.json` takes precedence when both files exist. A compact example matching the two narrations above:
 
 ```json
 {
-  "accent": "#38bdf8",
+  "theme": "auto",
   "slides": [
     {
       "slide_number": 1,
-      "layout": "title",
       "title": "动态视频制作流程",
       "subtitle": "让画面跟着讲解走",
       "model": "EXACT_MODEL_NAME"
     },
     {
       "slide_number": 2,
-      "layout": "bullets",
-      "title": "三个重点",
-      "bullets": ["动态场景", "同步配音", "直接输出视频"]
-    },
-    {
-      "slide_number": 3,
-      "layout": "image",
-      "title": "系统架构",
-      "image": "images/architecture.png",
-      "text": "左侧是架构图，右侧用一句话说明关键变化。",
-      "caption": "图 1 · 架构示意"
+      "title": "制作流程",
+      "blocks": [
+        {"bullets": ["生成动态场景", "同步配音", "直接输出视频"]},
+        {"code": "bun run video --workspace output/my-video", "language": "bash"}
+      ]
     }
   ]
 }
@@ -77,22 +95,49 @@ output/my-video/
 
 Replace `EXACT_MODEL_NAME` with the actual generating model. Both files must use consecutive slide numbers from 1 with matching counts and non-empty narration.
 
-### Layouts
+### Choose a theme once
 
-Every scene needs `slide_number`, `layout`, and `title`. Optional common fields: `subtitle`, `durationSeconds` (silent/preview only), `revealSeconds` (seconds from scene start for each bullet/bar, or the main code/quote block). Model attribution is shown only on the first scene.
+`"theme": "auto"` scores the headings, subtitles and component types across the deck. A match in the opening scene has more weight. Code and steps favor `blueprint` (mint grid), measurements favor `report` (indigo and lime), illustrations favor `atlas` (white gallery with framed figures), and prose and quotes favor `paper` (warm, serif). The neutral fallback is `paper`. The selection is deterministic and local. `--theme NAME` overrides the file, including `--theme auto` on an older deck. `accent` is an optional `#rrggbb` override. Check the console summary or `video-work/timeline.json` for the resolved choices.
+
+Without a `theme`, JSON decks that explicitly use only the original `title`, `bullets`, `chart`, `code`, `quote` and `image` layouts keep `classic` (navy, compact reveals). Otherwise selection is automatic. A pinned layout is respected even when the theme is automatic.
+
+### Select and combine components
+
+Every JSON scene needs `slide_number` and `title`. Omit `layout` (or use `"auto"`) to infer from the content fields. Pin a name below to override the choice. Common optional fields: `subtitle`, `durationSeconds` (silent/preview only), `revealSeconds` (relative to the scene). `model` is shown only on the first scene.
 
 | Layout | Additional fields | Animation |
 | --- | --- | --- |
-| `title` | optional `subtitle`, `model` | Title/subtitle fade and rise |
+| `title` | no body fields | Heading and theme artwork |
 | `bullets` | `bullets`: 1–6 strings | Progressive reveals |
-| `chart` | `bars`: 1–6 `{label, value}` objects; optional `unit` | Horizontal bars grow; values must be non-negative |
-| `code` | `code`: string | Code block fade and rise |
+| `steps` | `bullets`: 2–6 ordered strings | Connected steps; inferred for headings like “流程” or “步骤” |
+| `chart` | `bars`: 1–6 `{label, value}` objects; optional `unit`, `legend` | Horizontal bars grow; values must be non-negative numbers |
+| `metric` | same fields, exactly one bar | Large number; percentages from 0 to 100 animate a ring |
+| `trend` | same fields, 2–6 equally spaced observations | Animated line segments in input order; inferred for “趋势”, “走势” or “trend” |
+| `table` | `columns`: 2–4 labels, `rows`: 1–5 arrays of matching, non-empty strings | Comparison header, then each row |
+| `code` | `code`: string, optional `language` | Highlight.js common languages; plain text fallback |
 | `quote` | `quote`: string; optional `attribution` | Quote fade and rise |
+| `text` | `text`: short explanation (≤200 characters) | Prose reveal |
 | `image` | `image` (required): relative path to a PNG/JPEG/WebP/GIF inside the workspace; optional `text` (intro paragraph, ≤200 chars), `caption` (≤80 chars), `alt` | Image fades in first, then the caption and intro text |
+| `split` | `blocks`: exactly two body components, no nested scenes, titles or per-block timing | Left block then right, with one shared clock |
 
-Automatic reveals are compact and occur within narration time. For closer speech alignment, set `revealSeconds` after TTS or use the SRT cue times to choose them manually. They must be ordered, non-negative, and strictly shorter than the audio duration. For `image` scenes the order is image, caption, then text. Subtitles are synchronized to their SRT timestamps; bullet reveals do not automatically follow word timestamps.
+For example, this one scene resolves to a growing bar chart and a percentage ring:
 
-Keep titles short, bullets to roughly one line each, and code to roughly 12 short lines. The renderer does not automatically paginate overflowing text. Bar charts show relative magnitude, not a full scientific chart axis. For the `image` layout, put local image files in the workspace (for example `images/diagram.png`) and reference them with a relative path; absolute paths, `..` traversal, and remote URLs are rejected. Images are staged into `video-work/assets/images/` during preparation, and a missing file is an error. Use `text` for a short introduction shown beside the figure, and `caption` for a label under it. Unsupported visuals (line charts, syntax highlighting, complex diagrams, and animated media) require extending the shared HTML generator and data validation; they are not built in yet.
+```json
+{"slide_number": 1, "title": "重复访问耗时 · 模拟数据", "blocks": [
+  {"bars": [{"label": "不存储", "value": 800}, {"label": "缓存命中", "value": 200}], "unit": "ms"},
+  {"bars": [{"label": "耗时减少", "value": 75}], "unit": "%"}
+]}
+```
+
+Automatic reveals span the narration in adaptive themes. For closer speech alignment, set `revealSeconds` after TTS or use the SRT cue times to choose them manually. Times must be ordered, non-negative and strictly shorter than the audio duration. The example above has three beats: first bar, second bar, metric. Subtitles follow SRT timestamps; reveals do not automatically follow word timestamps.
+
+Keep titles short, bullets to roughly one line each, and code to roughly 12 short lines. Use short labels and fewer items in a split. There is no automatic pagination. Charts show relative magnitude from zero to the maximum; pin `chart` for unrelated categories and `table` for mixed units. Absolute paths, `..` traversal and remote URLs are rejected. Local images are staged into `video-work/assets/images/` during preparation; missing images are an error.
+
+### Reuse community designs
+
+- **Themes:** register a named entry in [themes.mjs](themes.mjs). The supplied designs combine [Radix Colors](https://www.radix-ui.com/colors) scales with typography, artwork, motion and local syntax themes. Reuse an entry via object spread, overriding `guide`, `accent`, `css` and `entry` as needed. Set `keywords` and `weights` for automatic selection, or leave both out for manual selection.
+- **Components:** see [the Highlight.js adapter](community/highlight.mjs). Import a trusted local module and add it to [components.mjs](components.mjs). Give it a `field`, a concise `guide`, `validate(block, where)` and `render(block, reveal, {title, escapeHtml, addStyle})`. Optional `when(block, title)` specializes an existing field; put more specific entries first. `--catalog`, validation, single and split rendering use this same registry.
+- **Animation:** `reveal('item-0', escapedMarkup)` allocates an isolated target and a narration beat. Use unique local names and escape user values. An optional third argument `{selector, from, to}` animates a child on the same timeline. `addStyle(css)` accepts static CSS or a theme-to-CSS function, deduplicated per video. Adapt reusable HTML/CSS and effects once in the repository. Keep asset references local and motion seekable. Workspace files provide data, never module paths or executable theme code.
 
 ## Options and checks
 
